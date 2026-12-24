@@ -166,6 +166,60 @@ static PHX_Disk_Device* PHX_Device_FromStr(PHX_Context* context, const char* str
     PHX_DetailedResult detailedResult;
 
     const char* strPtr = str;
+    while (*strPtr) strPtr++;
+
+    const PHX_Size strLen = (PHX_Size)(strPtr - str);
+    char* strBuffer = context->allocator->allocate(context->allocator, strLen);
+    char* strBufferPos = strBuffer;
+
+    if (!strBuffer)
+    {
+        fputs("Could not allocate memory for name\n", stderr);
+        return PHX_NULL;
+    }
+
+    PHX_Bool escape = PHX_FALSE;
+    strPtr = str;
+    while (*strPtr)
+    {
+        if (escape == PHX_TRUE)
+        {
+            char c;
+            switch (*strPtr)
+            {
+                case '@':
+                case ':': case ';':
+                case '[': case ']':
+                    c = *strPtr;
+                    break;
+            }
+
+            *strBufferPos++ = c;
+            strPtr++;
+            continue;
+        }
+
+        switch (*strPtr)
+        {
+            case '@':
+                escape = PHX_TRUE;
+                break;
+
+            // TODO
+
+            default:
+                *strBufferPos++ += *strPtr;
+                break;
+        }
+
+        strPtr++;
+    }
+
+
+    // TODO: Everything after this is old
+
+
+    strPtr = str;
     const char* lastColon = PHX_NULL;
     while (*strPtr)
     {
