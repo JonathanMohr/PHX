@@ -1,12 +1,36 @@
 # PHX
 
-A tool which can create and read disk images, format and update the partition table, and format and manipulate the filesystem.
+Create, partition, format, and manipulate disk images in userspace with root.
 
-PHX is in early development. In short: Nothing is guaranteed to be stable.
+PHX (Phoenix) is a single CLI tool for Linux, macOS, and Windows.
 
-## Name
+> Status: PHX is currently in early development (`0.x`). CLI flags and behavior may still change.
 
-PHX stands for Phoenix.
+## Quickstart
+
+Create a 64 MB GPT disk image, add an EFI-System-Partition, format it as FAT16, and copy a bootloader into it:
+
+```sh
+# 1. Create a raw disk image
+phx disk create disk.img raw 64M
+
+# 2. Create a GPT partition table
+phx partition create disk.img gpt
+
+# 3. Add a 62 MB bootable partition starting at 1 MB
+phx partition add disk.img 1 1M 62M --type esp
+
+# 4. Format first partition as FAT (chooses FAT16 because of the partition size)
+phx filesystem format disk.img@:1 fat
+
+# 5. Create directories and insert the bootloader file
+phx filesystem mkdir disk.img@:1 /EFI
+phx filesystem mkdir disk.img@:1 /EFI/BOOT
+phx filesystem insert disk.img@:1 /EFI/BOOT/BOOTX64.EFI ./bootx64.efi
+
+# 6. Inspect the directory tree
+phx filesystem tree disk.img@:1 /
+```
 
 ## Installation
 
@@ -43,6 +67,12 @@ scoop install JonathanMohr/phx # Use the name you chose
 scoop install phx
 ```
 
+### Prebuilt Archives (Linux, macOS, Windows)
+
+Prebuilt release archives for Linux, macOS, and Windows are available on the [GitHub Releases](https://github.com/JonathanMohr/PHX/releases) page.
+
+Each archive contains a ready-to-use install prefix (`bin/`, `share/`, `docs/`, `LICENSES/`, etc.). Extract it to a directory of your choice (e.g. `~/.local/phx`) and add its `bin/` folder to your `PATH`.
+
 ### Build from source
 
 If you decide to build manually, you will need the following tools available in your PATH:
@@ -54,7 +84,7 @@ If you decide to build manually, you will need the following tools available in 
 
 ```sh
 # Clone and enter the repository
-git clone https://github.com/JonathanMohr/phx
+git clone https://github.com/JonathanMohr/PHX
 cd phx
 
 # Build (-t none = do not run tests)
@@ -63,7 +93,7 @@ python3 -m build [-t none]
 python -m build [-t none]
 ```
 
-After building, `./dist` will contain the install prefix (`/bin`, etc.). Copy its contents to a location of your choice (e.g. `~/.local/phx`), then either add its directories to you `PATH` (and possibly `MANPATH`, etc.), or link the necessary files and directories into a directory that's already on it.
+After building, `./dist` will contain the install prefix (`/bin`, etc.). Copy its contents to a location of your choice (e.g. `~/.local/phx`), then either add its directories to your `PATH` (and possibly `MANPATH`, etc.), or link the necessary files and directories into a directory that's already on it.
 
 ## Third-Party
 

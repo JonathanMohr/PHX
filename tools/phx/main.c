@@ -2705,7 +2705,7 @@ static void print_help(const char* name)
         "                                           @:N   select partition N\n"
         "                                           Write '@@' for a literal '@'."
         "  Format                                 Interface type\n"
-        "  Index                                  Decimal index\n"
+        "  Index                                  Decimal index (1-based)\n"
         "  Start/Size                             Number of bytes (see 'Size specifier')\n"
         "\n"
         "Size specifier:\n"
