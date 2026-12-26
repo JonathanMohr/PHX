@@ -60,7 +60,7 @@ PHX_Bool PHX_Partition_CreateDevice(PHX_Context* context, PHX_Disk_Device* devic
     outDevice->totalSectors = partition->size;
     outDevice->data = data;
 
-    outDevice->sectorOffset = partition->start;
+    outDevice->sectorOffset = partition->start + device->sectorOffset;
 
     outDevice->read = PHX_Partition_Read;
     outDevice->write = PHX_Partition_Write;

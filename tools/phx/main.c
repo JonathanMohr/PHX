@@ -830,28 +830,30 @@ static int partition(PHX_Context* context, const char* executable, const char* c
             fprintf(stdout, "  Partition Slots: %" PRIu64 "\n", table.partitionSlots);
             fputs("  Partitions:\n", stdout);
             PHX_PartitionSize currentEmptyCount = 0;
-            for (PHX_PartitionSize i = 0; i < table.partitionSlots; i++)
+            for (PHX_PartitionSize i = 0; i <= table.partitionSlots; i++)
             {
-                PHX_Partition* partition = PHX_Partition_Table_GetPartition(&table, i);
+                PHX_Partition* partition = PHX_NULL;
+                if (i < table.partitionSlots)
+                {
+                    partition = PHX_Partition_Table_GetPartition(&table, i);
+                    if (partition->type == PHX_PARTITION_TYPE_EMPTY)
+                    {
+                        currentEmptyCount++;
+                        continue;
+                    }
+                }
+
+                if (currentEmptyCount == 1)
+                    fprintf(stdout, "    Partition Slot %" PRIu64 ": Empty\n", i);
+                else if (currentEmptyCount > 1)
+                    fprintf(stdout, "    Partition Slots %" PRIu64 " - %" PRIu64 ": Empty\n", i - currentEmptyCount + 1, i);
+                currentEmptyCount = 0;
+
+                if (!partition)
+                    break;
 
                 const char* typeName = table.ops->getTypeName(&table, i);
                 table.ops->getSpecificType(&table, i, specificType);
-
-                if (currentEmptyCount > 0 && (partition->type != PHX_PARTITION_TYPE_EMPTY || i + 1 >= table.partitionSlots))
-                {
-                    if (currentEmptyCount > 1)
-                        fprintf(stdout, "    Partition Slots %" PRIu64 " - %" PRIu64 ": Empty\n", i - currentEmptyCount + 1, i + 1);
-                    else
-                        fprintf(stdout, "    Partition Slot %" PRIu64 ": Empty\n", i);
-                }
-
-                if (partition->type == PHX_PARTITION_TYPE_EMPTY)
-                {
-                    currentEmptyCount++;
-                    continue;
-                }
-
-                currentEmptyCount = 0;
 
                 if (partition->name[0] == '\0')
                     fprintf(stdout, "    Partition Slot %" PRIu64 ": \n", i + 1);
