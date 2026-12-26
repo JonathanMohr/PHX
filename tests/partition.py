@@ -51,14 +51,16 @@ class Config:
 
 
 def create_image(logger: logging.Logger, phx: Path, image: Path, format: Format, size: int) -> bool:
+    image_str = str(image).replace("@", "@@")
+
     format_str = format_str_map.get(format)
     if not format_str:
         logger.error("Invalid partition format")
         return False
 
     try:
-        subprocess.run([str(phx), "disk", "create", str(image), "raw", str(size)], check=True)
-        subprocess.run([str(phx), "partition", "create", str(image), format_str], check=True)
+        subprocess.run([str(phx), "disk", "create", image_str, "raw", str(size)], check=True)
+        subprocess.run([str(phx), "partition", "create", image_str, format_str], check=True)
 
     except Exception as e:
         logger.error(f"Running PHX failed: {e}")
@@ -67,8 +69,10 @@ def create_image(logger: logging.Logger, phx: Path, image: Path, format: Format,
     return True
 
 def set_bootsector(logger: logging.Logger, phx: Path, image: Path, bootsector: Path) -> bool:
+    image_str = str(image).replace("@", "@@")
+
     try:
-        subprocess.run([str(phx), "partition", "bootsector", str(image), str(bootsector)], check=True)
+        subprocess.run([str(phx), "partition", "bootsector", image_str, str(bootsector)], check=True)
 
     except Exception as e:
         logger.error(f"Running PHX failed: {e}")
@@ -77,8 +81,10 @@ def set_bootsector(logger: logging.Logger, phx: Path, image: Path, bootsector: P
     return True
 
 def add_partition(logger: logging.Logger, phx: Path, image: Path, index: int, start: int, size: int, type: str | None, bootable: bool) -> bool:
+    image_str = str(image).replace("@", "@@")
+
     try:
-        args = ["partition", "add", str(image), str(index), str(start), str(size)]
+        args = ["partition", "add", image_str, str(index), str(start), str(size)]
         if type is not None: args.extend(["--type", type])
         if bootable: args.append("--bootable")
         subprocess.run([str(phx), *args], check=True)
@@ -90,8 +96,10 @@ def add_partition(logger: logging.Logger, phx: Path, image: Path, index: int, st
     return True
 
 def write_partition(logger: logging.Logger, phx: Path, image: Path, index: int, file: Path) -> bool:
+    image_str = str(image).replace("@", "@@")
+
     try:
-        subprocess.run([str(phx), "raw", "write", f"{image}:{index}", str(file)], check=True)
+        subprocess.run([str(phx), "device", "write", f"{image_str}@:{index}", str(file)], check=True)
 
     except Exception as e:
         logger.error(f"Running PHX failed: {e}")
@@ -100,8 +108,10 @@ def write_partition(logger: logging.Logger, phx: Path, image: Path, index: int, 
     return True
 
 def read_partition(logger: logging.Logger, phx: Path, image: Path, index: int, file: Path) -> bool:
+    image_str = str(image).replace("@", "@@")
+    
     try:
-        subprocess.run([str(phx), "raw", "read", f"{image}:{index}", str(file)], check=True)
+        subprocess.run([str(phx), "device", "read", f"{image_str}@:{index}", str(file)], check=True)
 
     except Exception as e:
         logger.error(f"Running PHX failed: {e}")

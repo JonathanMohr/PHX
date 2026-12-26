@@ -14,7 +14,7 @@ static const PHX_SectorSize sectorSize = 512;
 typedef struct PHX_RAW_Data
 {
     PHX_Context* context;
-    PHX_Disk_Device fileDevice;
+    PHX_Disk_Device* fileDevice;
     PHX_Disk_Device transformedDevice;
 } PHX_RAW_Data;
 
@@ -43,7 +43,7 @@ static void PHX_RAW_Close(PHX_Disk_Device* device)
 }
 
 
-static PHX_Bool PHX_RAW_GetDevice(PHX_Context* context, PHX_File_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
+static PHX_Bool PHX_RAW_GetDevice(PHX_Context* context, PHX_Disk_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
 {
     if (!readonly && device->readonly)
         return PHX_FALSE;
@@ -54,9 +54,9 @@ static PHX_Bool PHX_RAW_GetDevice(PHX_Context* context, PHX_File_Device* device,
 
     data->context = context;
 
-    PHX_File_GetDiskDevice(device, &data->fileDevice);
+    data->fileDevice = device;
 
-    if (PHX_BlockCountTransformDevice(context, &data->fileDevice, sectorSize, PHX_TRUE, &data->transformedDevice) != PHX_TRUE)
+    if (PHX_BlockCountTransformDevice(context, data->fileDevice, sectorSize, PHX_TRUE, &data->transformedDevice) != PHX_TRUE)
     {
         context->allocator->free(context->allocator, data);
         return PHX_FALSE;
@@ -85,7 +85,7 @@ static PHX_Bool PHX_RAW_GetDevice(PHX_Context* context, PHX_File_Device* device,
     return PHX_TRUE;
 }
 
-static PHX_Bool PHX_RAW_FormatDevice(PHX_Context* context, PHX_File_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
+static PHX_Bool PHX_RAW_FormatDevice(PHX_Context* context, PHX_Disk_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
 {
     if (!readonly && device->readonly)
         return PHX_FALSE;
@@ -96,9 +96,9 @@ static PHX_Bool PHX_RAW_FormatDevice(PHX_Context* context, PHX_File_Device* devi
 
     data->context = context;
 
-    PHX_File_GetDiskDevice(device, &data->fileDevice);
+    data->fileDevice = device;
 
-    if (PHX_BlockCountTransformDevice(context, &data->fileDevice, sectorSize, PHX_TRUE, &data->transformedDevice) != PHX_TRUE)
+    if (PHX_BlockCountTransformDevice(context, data->fileDevice, sectorSize, PHX_TRUE, &data->transformedDevice) != PHX_TRUE)
     {
         context->allocator->free(context->allocator, data);
         return PHX_FALSE;

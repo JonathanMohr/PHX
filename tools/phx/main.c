@@ -11,6 +11,7 @@
 #include <phx/native/filesystem.h>
 #include <phx/native/memory.h>
 
+#include <phx/utility/file.h>
 #include <phx/utility/partition.h>
 #include <phx/utility/filesystem.h>
 
@@ -18,6 +19,8 @@
 #include "disk/disk.h"
 #include "partition/partition.h"
 #include "filesystem/filesystem.h"
+#include "phx/device/disk.h"
+#include "phx/types.h"
 
 static void print_help(const char* name);
 
@@ -160,7 +163,9 @@ static void PHX_Size_Print(FILE* stream, PHX_AnySize size)
 }
 
 
-static PHX_Disk_Device* PHX_Device_FromStr(PHX_Context* context, const char* str, PHX_File_Device* fileDevice, PHX_Disk_Device* diskOut, PHX_Disk_Device* partitionOut, PHX_Bool readonly)
+#define PHX_DEVICE_LIMIT 256
+
+static PHX_Size PHX_Device_FromStr(PHX_Context* context, const char* str, PHX_File_Device* fileDevice, PHX_Disk_Device diskDevices[PHX_DEVICE_LIMIT], PHX_Bool readonly)
 {
     PHX_Result result;
     PHX_DetailedResult detailedResult;
@@ -169,33 +174,213 @@ static PHX_Disk_Device* PHX_Device_FromStr(PHX_Context* context, const char* str
     while (*strPtr) strPtr++;
 
     const PHX_Size strLen = (PHX_Size)(strPtr - str);
-    char* strBuffer = context->allocator->allocate(context->allocator, strLen);
+    char* strBuffer = context->allocator->allocate(context->allocator, strLen + 1);
     char* strBufferPos = strBuffer;
 
     if (!strBuffer)
     {
         fputs("Could not allocate memory for name\n", stderr);
-        return PHX_NULL;
+        return 0;
     }
 
+    PHX_Size deviceCount = 0;
+    PHX_Disk_Device* currentDevice = PHX_NULL;
+
+    /*
+        0: file-name
+        1: partition
+    */
+    int mode = 0;
+    int newMode;
+    PHX_Bool flush = PHX_FALSE;
     PHX_Bool escape = PHX_FALSE;
     strPtr = str;
-    while (*strPtr)
+    while (1)
     {
+        if (flush == PHX_TRUE || *strPtr == '\0')
+        {
+            *strBufferPos = '\0';
+            switch (mode)
+            {
+                case 0:
+                    if (currentDevice)
+                    {
+                        fputs("Internal error: Parsing another filename with an already set device\n", stderr);
+
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    if (deviceCount >= PHX_DEVICE_LIMIT - 1) // Check for two devices because of file disk device and disk device
+                    {
+                        fputs("Reached device limit\n", stderr);
+
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    if ((detailedResult = PHX_Native_File_Open(strBuffer, (readonly == PHX_TRUE) ? PHX_NATIVE_FILE_MODE_READ : PHX_NATIVE_FILE_MODE_READ_WRITE, fileDevice, 0)).code != PHX_SUCCESS)
+                    {
+                        fprintf(stderr, "Could not open file %s: %s\n", strBuffer, detailedResult.msg);
+
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    PHX_File_GetDiskDevice(fileDevice, &diskDevices[deviceCount]);
+
+                    if ((result = PHX_Disk_Open(context, &diskDevices[deviceCount], &diskDevices[deviceCount + 1], readonly)) != PHX_SUCCESS)
+                    {
+                        if (result == PHX_ERROR_FORMAT)
+                            fputs("Unknown format of disk image\n", stderr);
+                        else
+                            fputs("Error while opening\n", stderr);
+
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    deviceCount += 2;
+
+                    break;
+
+                case 1:
+                {
+                    if (deviceCount >= PHX_DEVICE_LIMIT)
+                    {
+                        fputs("Reached device limit\n", stderr);
+
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    PHX_Bool overflow;
+                    const PHX_PartitionSize partitionIndex = PHX_Size_FromStr(strBuffer, &overflow, PHX_PartitionSize) - 1; // TODO: Not nice
+                    if (overflow == PHX_TRUE)
+                    {
+                        fputs("Overflow while reading index\n", stderr);
+
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    PHX_Partition_Table_Device table;
+                    if ((result = PHX_Partition_Open(context, currentDevice, &table)) != PHX_SUCCESS)
+                    {
+                        if (result == PHX_ERROR_FORMAT)
+                            fputs("Unknown format of partition table\n", stderr);
+                        else
+                            fputs("Error while reading partition table\n", stderr);
+
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    if (partitionIndex >= table.partitionSlots)
+                    {
+                        fprintf(stderr, "Index %" PRIu64 " out of bounds (1 to %" PRIu64 " is valid)\n", partitionIndex + 1, table.partitionSlots);
+
+                        table.ops->close(&table);
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    PHX_Partition* partition = PHX_Partition_Table_GetPartition(&table, partitionIndex);
+                    if (partition->type == PHX_PARTITION_TYPE_EMPTY)
+                    {
+                        fprintf(stderr, "Partition %" PRIu64 " is empty\n", partitionIndex + 1);
+
+                        table.ops->close(&table);
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+
+                    if (PHX_Partition_CreateDevice(context, currentDevice, partition, &diskDevices[deviceCount]) != PHX_TRUE)
+                    {
+                        fputs("Error while creating partition device\n", stderr);
+
+                        table.ops->close(&table);
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+                        context->allocator->free(context->allocator, strBuffer);
+
+                        return 0;
+                    }
+                    deviceCount++;
+
+                    table.ops->close(&table);
+
+                    break;
+                }
+
+                default:
+                    fputs("Internal error: Invalid mode while parsing device\n", stderr);
+                    context->allocator->free(context->allocator, strBuffer);
+                    return 0;
+            }
+
+            currentDevice = &diskDevices[deviceCount - 1];
+
+            strBufferPos = strBuffer;
+            mode = newMode;
+
+            flush = PHX_FALSE;
+        }
+
+        if (*strPtr == '\0')
+            break;
+
         if (escape == PHX_TRUE)
         {
-            char c;
+            char c = '\0';
             switch (*strPtr)
             {
                 case '@':
-                case ':': case ';':
-                case '[': case ']':
                     c = *strPtr;
+                    break;
+
+                case ':':
+                    newMode = 1;
+                    flush = PHX_TRUE;
+                    break;
+
+                default:
+                    // TODO: Handle somehow
                     break;
             }
 
-            *strBufferPos++ = c;
+            if (c != '\0')
+                *strBufferPos++ = c;
             strPtr++;
+
+            escape = PHX_FALSE;
             continue;
         }
 
@@ -205,132 +390,17 @@ static PHX_Disk_Device* PHX_Device_FromStr(PHX_Context* context, const char* str
                 escape = PHX_TRUE;
                 break;
 
-            // TODO
-
             default:
-                *strBufferPos++ += *strPtr;
+                *strBufferPos++ = *strPtr;
                 break;
         }
 
         strPtr++;
     }
 
+    context->allocator->free(context->allocator, strBuffer);
 
-    // TODO: Everything after this is old
-
-
-    strPtr = str;
-    const char* lastColon = PHX_NULL;
-    while (*strPtr)
-    {
-        if (*strPtr == ':') lastColon = strPtr;
-        strPtr++;
-    }
-
-    if (lastColon)
-    {
-        strPtr = lastColon + 1;
-        while (*strPtr >= '0' && *strPtr <= '9')
-            strPtr++;
-
-        if (*strPtr || strPtr == lastColon + 1)
-            lastColon = PHX_NULL;
-    }
-
-    const char* name = lastColon ? context->allocator->allocate(context->allocator, (PHX_Size)(lastColon - str + 1)) : str;
-    if (lastColon && !name)
-    {
-        fputs("Could not allocate memory for name\n", stderr);
-        return PHX_NULL;
-    }
-
-    if (lastColon)
-    {
-        memcpy((char*)name, str, (PHX_Size)(lastColon - str));
-        ((char*)name)[(PHX_Size)(lastColon - str)] = '\0';
-    }
-
-    if ((detailedResult = PHX_Native_File_Open(lastColon ? name : str, (readonly == PHX_TRUE) ? PHX_NATIVE_FILE_MODE_READ : PHX_NATIVE_FILE_MODE_READ_WRITE, fileDevice, 0)).code != PHX_SUCCESS)
-    {
-        fprintf(stderr, "Could not open file %s: %s\n", name, detailedResult.msg);
-
-        if (lastColon)
-            context->allocator->free(context->allocator, (char*)name);
-        return PHX_NULL;
-    }
-
-    if (lastColon)
-        context->allocator->free(context->allocator, (char*)name);
-    
-    if ((result = PHX_Disk_Open(context, fileDevice, diskOut, readonly)) != PHX_SUCCESS)
-    {
-        if (result == PHX_ERROR_FORMAT)
-            fputs("Unknown format of disk image\n", stderr);
-        else
-            fputs("Error while opening\n", stderr);
-
-        PHX_Native_File_Close(fileDevice);
-        return PHX_NULL;
-    }
-
-    if (!lastColon)
-        return diskOut;
-
-    PHX_Partition_Table_Device table;
-    if ((result = PHX_Partition_Open(context, diskOut, &table)) != PHX_SUCCESS)
-    {
-        if (result == PHX_ERROR_FORMAT)
-            fputs("Unknown format of partition table\n", stderr);
-        else
-            fputs("Error while reading partition table\n", stderr);
-
-        diskOut->close(diskOut);
-        return PHX_NULL;
-    }
-
-    const char* indexStr = lastColon + 1;
-    PHX_Bool overflow;
-    PHX_PartitionSize index = PHX_Size_FromStr(indexStr, &overflow, PHX_PartitionSize); // TODO: Better
-
-    if (overflow == PHX_TRUE)
-    {
-        fputs("Overflow while reading index\n", stderr);
-
-        table.ops->close(&table);
-        diskOut->close(diskOut);
-        return PHX_NULL;
-    }
-
-    if (index == 0 || index - 1 >= table.partitionSlots)
-    {
-        fputs("Index out of bounds\n", stderr);
-
-        table.ops->close(&table);
-        diskOut->close(diskOut);
-        return PHX_NULL;
-    }
-
-    PHX_Partition* partition = PHX_Partition_Table_GetPartition(&table, index - 1);
-    if (partition->type == PHX_PARTITION_TYPE_EMPTY)
-    {
-        fprintf(stderr, "Partition %" PRIu64 " is empty\n", index);
-
-        table.ops->close(&table);
-        diskOut->close(diskOut);
-        return PHX_NULL;
-    }
-
-    if (PHX_Partition_CreateDevice(context, diskOut, partition, partitionOut) != PHX_TRUE)
-    {
-        fputs("Error while creating partition device\n", stderr);
-
-        table.ops->close(&table);
-        diskOut->close(diskOut);
-        return PHX_NULL;
-    }
-
-    table.ops->close(&table);
-    return partitionOut;
+    return deviceCount;
 }
 
 
@@ -442,6 +512,9 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
         return 1;
     }
 
+    PHX_Disk_Device fileDiskDevice;
+    PHX_File_GetDiskDevice(&fileDevice, &fileDiskDevice);
+
     switch (command)
     {
         case PHX_COMMAND_DISK_CREATE:
@@ -457,7 +530,7 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
             }
 
             PHX_Disk_Device diskDevice;
-            if (interface->formatDevice(context, &fileDevice, PHX_FALSE, &diskDevice) != PHX_TRUE)
+            if (interface->formatDevice(context, &fileDiskDevice, PHX_FALSE, &diskDevice) != PHX_TRUE)
             {
                 fputs("Formatting failed\n", stderr);
 
@@ -474,7 +547,7 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
             PHX_Result result;
 
             PHX_Disk_Device diskDevice;
-            if ((result = PHX_Disk_Open(context, &fileDevice, &diskDevice, readonly)) != PHX_SUCCESS)
+            if ((result = PHX_Disk_Open(context, &fileDiskDevice, &diskDevice, readonly)) != PHX_SUCCESS)
             {
                 if (result == PHX_ERROR_FORMAT)
                     fputs("Unknown format of disk image\n", stderr);
@@ -653,7 +726,7 @@ static int partition(PHX_Context* context, const char* executable, const char* c
         return 1;
     }
 
-    const char* imagePath = args[0];
+    const char* deviceStr = args[0];
 
     // Flags
     PHX_Bool flags_bootable = PHX_FALSE;
@@ -705,38 +778,27 @@ static int partition(PHX_Context* context, const char* executable, const char* c
         }
     }
 
-    PHX_File_Device fileDevice;
-    if ((detailedResult = PHX_Native_File_Open(imagePath, (readonly == PHX_TRUE) ? PHX_NATIVE_FILE_MODE_READ : PHX_NATIVE_FILE_MODE_READ_WRITE, &fileDevice, 0)).code != PHX_SUCCESS)
-    {
-        fprintf(stderr, "Could not open file %s: %s\n", imagePath, detailedResult.msg);
-        return 1;
-    }
+    PHX_File_Device inFileDevice;
+    PHX_Disk_Device diskDevices[PHX_DEVICE_LIMIT];
+    PHX_Size deviceCount = PHX_Device_FromStr(context, deviceStr, &inFileDevice, diskDevices, readonly);
+    if (deviceCount == 0) return 1;
 
-    PHX_Disk_Device diskDevice;
-    if ((result = PHX_Disk_Open(context, &fileDevice, &diskDevice, readonly)) != PHX_SUCCESS)
-    {
-        if (result == PHX_ERROR_FORMAT)
-            fputs("Unknown format of disk image\n", stderr);
-        else
-            fputs("Error while opening\n", stderr);
-
-        PHX_Native_File_Close(&fileDevice);
-        return 1;
-    }
+    PHX_Disk_Device* device = &diskDevices[deviceCount - 1];
 
     switch (command)
     {
         case PHX_COMMAND_PARTITION_INFO:
         {
             PHX_Partition_Table_Device table;
-            if ((result = PHX_Partition_Open(context, &diskDevice, &table)) != PHX_SUCCESS)
+            if ((result = PHX_Partition_Open(context, device, &table)) != PHX_SUCCESS)
             {
                 if (result == PHX_ERROR_FORMAT)
                     fputs("Unknown format of partition table\n", stderr);
                 else
                     fputs("Error while reading partition table\n", stderr);
 
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -746,19 +808,20 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Could not allocate memory for specific name\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
-            fprintf(stdout, "%s (%s):\n", imagePath, table.type);
+            fprintf(stdout, "%s (%s):\n", deviceStr, table.type);
 
             fputs("  Usable Start: ", stdout);
-            PHX_Size_Print(stdout, table.startUsable * diskDevice.sectorSize);
-            fprintf(stdout, " (Sector: %" PHX_FORMAT_SECTORSIZE ", Byte-Index: %" PHX_FORMAT_SECTORSIZE ")\n", table.startUsable, table.startUsable * diskDevice.sectorSize);
+            PHX_Size_Print(stdout, table.startUsable * device->sectorSize);
+            fprintf(stdout, " (Sector: %" PHX_FORMAT_SECTORSIZE ", Byte-Index: %" PHX_FORMAT_SECTORSIZE ")\n", table.startUsable, table.startUsable * device->sectorSize);
 
             fputs("  Usable Size: ", stdout);
-            PHX_Size_Print(stdout, table.sizeUsable * diskDevice.sectorSize);
-            fprintf(stdout, " (Sectors: %" PHX_FORMAT_SECTORSIZE ", Bytes: %" PHX_FORMAT_SECTORSIZE ")\n", table.sizeUsable, table.sizeUsable * diskDevice.sectorSize);
+            PHX_Size_Print(stdout, table.sizeUsable * device->sectorSize);
+            fprintf(stdout, " (Sectors: %" PHX_FORMAT_SECTORSIZE ", Bytes: %" PHX_FORMAT_SECTORSIZE ")\n", table.sizeUsable, table.sizeUsable * device->sectorSize);
 
             fputs("  Signature: ", stdout);
             print_signature(stdout, &table.signature);
@@ -798,12 +861,12 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 (void)currentEmptyCount;
 
                 fputs("      Start: ", stdout);
-                PHX_Size_Print(stdout, partition->start * diskDevice.sectorSize);
-                fprintf(stdout, " (Sector: %" PHX_FORMAT_SECTORSIZE ", Byte-Index: %" PHX_FORMAT_SECTORSIZE ")\n", partition->start, partition->start * diskDevice.sectorSize);
+                PHX_Size_Print(stdout, partition->start * device->sectorSize);
+                fprintf(stdout, " (Sector: %" PHX_FORMAT_SECTORSIZE ", Byte-Index: %" PHX_FORMAT_SECTORSIZE ")\n", partition->start, partition->start * device->sectorSize);
 
                 fputs("      Size: ", stdout);
-                PHX_Size_Print(stdout, partition->size * diskDevice.sectorSize);
-                fprintf(stdout, " (Sectors: %" PHX_FORMAT_SECTORSIZE ", Bytes: %" PHX_FORMAT_SECTORSIZE ")\n", partition->size, partition->size * diskDevice.sectorSize);
+                PHX_Size_Print(stdout, partition->size * device->sectorSize);
+                fprintf(stdout, " (Sectors: %" PHX_FORMAT_SECTORSIZE ", Bytes: %" PHX_FORMAT_SECTORSIZE ")\n", partition->size, partition->size * device->sectorSize);
 
                 if (typeName)
                     fprintf(stdout, "      Type: %s (%s)\n", typeName, specificType);
@@ -830,19 +893,21 @@ static int partition(PHX_Context* context, const char* executable, const char* c
             {
                 fprintf(stderr, "Could not find partition interface for format \"%s\"\n", format);
                 
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
             PHX_Partition_Table_Device table;
-            if ((result = interface->formatPartitionTable(context, &diskDevice, &table, flags_bootloader_preset, PHX_NULL)) != PHX_SUCCESS)
+            if ((result = interface->formatPartitionTable(context, device, &table, flags_bootloader_preset, PHX_NULL)) != PHX_SUCCESS)
             {
                 if (result == PHX_ERROR_PRESET)
                     fprintf(stdout, "Invalid bootloader preset: %s\n", flags_bootloader_preset ? flags_bootloader_preset : "<none>");
                 else
                     fputs("Error formatting partition table\n", stderr);
 
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -851,7 +916,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Error writing partition table to disk\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -868,14 +934,15 @@ static int partition(PHX_Context* context, const char* executable, const char* c
             PHX_Bool overflow;
 
             PHX_Partition_Table_Device table;
-            if ((result = PHX_Partition_Open(context, &diskDevice, &table)) != PHX_SUCCESS)
+            if ((result = PHX_Partition_Open(context, device, &table)) != PHX_SUCCESS)
             {
                 if (result == PHX_ERROR_FORMAT)
                     fputs("Unknown format of partition table\n", stderr);
                 else
                     fputs("Error while reading partition table\n", stderr);
 
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -885,7 +952,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Overflow of index\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -894,7 +962,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Index out of bounds\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -904,7 +973,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fprintf(stderr, "Partition slot %zu is not empty\n", index);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -916,7 +986,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Overflow of start\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -926,31 +997,34 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Overflow of size\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
-            if (start % diskDevice.sectorSize)
+            if (start % device->sectorSize)
             {
                 fputs("Start not aligned to sector size\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
-            if (size % diskDevice.sectorSize)
+            if (size % device->sectorSize)
             {
                 fputs("Size not aligned to sector size\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
             PHX_Partition_CreateRandomSignature(context, &partition->signature, table.ops->partitionSignatureType);
 
-            partition->start = start / diskDevice.sectorSize;
-            partition->size = size / diskDevice.sectorSize;
+            partition->start = start / device->sectorSize;
+            partition->size = size / device->sectorSize;
 
             partition->flags = PHX_PARTITION_FLAGS_CHANGED;
             if (flags_bootable == PHX_TRUE)
@@ -966,7 +1040,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                     fputc('\n', stderr);
 
                     table.ops->close(&table);
-                    diskDevice.close(&diskDevice);
+                    for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                        diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                     return 1;
                 }
             }
@@ -978,7 +1053,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Error writing partition table to disk\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -989,14 +1065,15 @@ static int partition(PHX_Context* context, const char* executable, const char* c
         case PHX_COMMAND_PARTITION_REMOVE:
         {
             PHX_Partition_Table_Device table;
-            if ((result = PHX_Partition_Open(context, &diskDevice, &table)) != PHX_SUCCESS)
+            if ((result = PHX_Partition_Open(context, device, &table)) != PHX_SUCCESS)
             {
                 if (result == PHX_ERROR_FORMAT)
                     fputs("Unknown format of partition table\n", stderr);
                 else
                     fputs("Error while reading partition table\n", stderr);
 
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1012,7 +1089,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Overflow of index\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1021,7 +1099,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Index out of bounds\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1031,7 +1110,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fprintf(stderr, "Partition slot %zu is already empty\n", index);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1043,7 +1123,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Error writing partition table to disk\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1056,14 +1137,15 @@ static int partition(PHX_Context* context, const char* executable, const char* c
             const char* bootsectorFileStr = args[1];
 
             PHX_Partition_Table_Device table;
-            if ((result = PHX_Partition_Open(context, &diskDevice, &table)) != PHX_SUCCESS)
+            if ((result = PHX_Partition_Open(context, device, &table)) != PHX_SUCCESS)
             {
                 if (result == PHX_ERROR_FORMAT)
                     fputs("Unknown format of partition table\n", stderr);
                 else
                     fputs("Error while reading partition table\n", stderr);
 
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1073,7 +1155,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fprintf(stderr, "Could not open file %s: %s\n", bootsectorFileStr, detailedResult.msg);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1085,7 +1168,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
 
                 PHX_Native_File_Close(&bootsectorFileDevice);
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1096,7 +1180,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Error reading 512 bytes from bootsector file\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1105,7 +1190,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
                 fputs("Error writing partition table to disk\n", stderr);
 
                 table.ops->close(&table);
-                diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -1117,7 +1203,8 @@ static int partition(PHX_Context* context, const char* executable, const char* c
             break;
     }
 
-    diskDevice.close(&diskDevice);
+    for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+        diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
 
     return 0;
 }
@@ -1818,10 +1905,11 @@ static int filesystem(PHX_Context* context, const char* executable, const char* 
     const char* deviceStr = args[0];
 
     PHX_File_Device inFileDevice;
-    PHX_Disk_Device diskDevice;
-    PHX_Disk_Device partitionDevice;
-    PHX_Disk_Device* device = PHX_Device_FromStr(context, deviceStr, &inFileDevice, &diskDevice, &partitionDevice, readonly);
-    if (!device) return 1;
+    PHX_Disk_Device diskDevices[PHX_DEVICE_LIMIT];
+    PHX_Size deviceCount = PHX_Device_FromStr(context, deviceStr, &inFileDevice, diskDevices, readonly);
+    if (deviceCount == 0) return 1;
+
+    PHX_Disk_Device* device = &diskDevices[deviceCount - 1];
 
     PHX_Filesystem_Device filesystem;
     if (command == PHX_COMMAND_FILESYSTEM_FORMAT)
@@ -1831,10 +1919,9 @@ static int filesystem(PHX_Context* context, const char* executable, const char* 
         if (!interface)
         {
             fprintf(stderr, "Could not find filesystem interface for format \"%s\"\n", format);
-            
-            device->close(device);
-            if (device == &partitionDevice)
-                diskDevice.close(&diskDevice);
+
+            for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
             return 1;
         }
 
@@ -1842,9 +1929,8 @@ static int filesystem(PHX_Context* context, const char* executable, const char* 
         {
             fputs("Error while formatting filesystem\n", stderr);
             
-            device->close(device);
-            if (device == &partitionDevice)
-                diskDevice.close(&diskDevice);
+            for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
             return 1;
         }
     }
@@ -1857,9 +1943,8 @@ static int filesystem(PHX_Context* context, const char* executable, const char* 
             else
                 fputs("Error while opening filesystem\n", stderr);
 
-            device->close(device);
-            if (device == &partitionDevice)
-                diskDevice.close(&diskDevice);
+            for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
             return 1;
         }
     }
@@ -2424,14 +2509,13 @@ static int filesystem(PHX_Context* context, const char* executable, const char* 
 
 cleanup:
     filesystem.ops->destroy(&filesystem);
-    device->close(device);
-    if (device == &partitionDevice)
-        diskDevice.close(&diskDevice);
+    for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+        diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
 
     return returnCode;
 }
 
-static int raw(PHX_Context* context, const char* executable, const char* commandStr, const int argCount, const char** args)
+static int device(PHX_Context* context, const char* executable, const char* commandStr, const int argCount, const char** args)
 {
     PHX_DetailedResult detailedResult;
 
@@ -2439,20 +2523,27 @@ static int raw(PHX_Context* context, const char* executable, const char* command
     PHX_Bool readonly = PHX_TRUE;
     enum
     {
-        PHX_COMMAND_RAW_READ,
-        PHX_COMMAND_RAW_WRITE,
+        PHX_COMMAND_DEVICE_INFO,
+        PHX_COMMAND_DEVICE_READ,
+        PHX_COMMAND_DEVICE_WRITE,
     } command;
 
-    if (strcmp(commandStr, "read") == 0)
+    if (strcmp(commandStr, "info") == 0)
+    {
+        fixedArgCount = 1;
+        command = PHX_COMMAND_DEVICE_INFO;
+        readonly = PHX_TRUE;
+    }
+    else if (strcmp(commandStr, "read") == 0)
     {
         fixedArgCount = 2;
-        command = PHX_COMMAND_RAW_READ;
+        command = PHX_COMMAND_DEVICE_READ;
         readonly = PHX_TRUE;
     }
     else if (strcmp(commandStr, "write") == 0)
     {
         fixedArgCount = 2;
-        command = PHX_COMMAND_RAW_WRITE;
+        command = PHX_COMMAND_DEVICE_WRITE;
         readonly = PHX_FALSE;
     }
     else
@@ -2470,19 +2561,38 @@ static int raw(PHX_Context* context, const char* executable, const char* command
     const char* deviceStr = args[0];
 
     PHX_File_Device inFileDevice;
-    PHX_Disk_Device diskDevice;
-    PHX_Disk_Device partitionDevice;
-    PHX_Disk_Device* device = PHX_Device_FromStr(context, deviceStr, &inFileDevice, &diskDevice, &partitionDevice, readonly);
-    if (!device) return 1;
+    PHX_Disk_Device diskDevices[PHX_DEVICE_LIMIT];
+    PHX_Size deviceCount = PHX_Device_FromStr(context, deviceStr, &inFileDevice, diskDevices, readonly);
+    if (deviceCount == 0) return 1;
+
+    PHX_Disk_Device* device = &diskDevices[deviceCount - 1];
 
     switch (command)
     {
-        case PHX_COMMAND_RAW_READ: case PHX_COMMAND_RAW_WRITE:
+        case PHX_COMMAND_DEVICE_INFO:
+            fprintf(stdout, "%s (%s):\n", deviceStr, device->type);
+            fprintf(stdout, "  Physical Sector Size: %" PRIu64 "\n", device->physicalSectorSize);
+            fprintf(stdout, "  Sector Size: %" PRIu64 "\n", device->sectorSize);
+            fprintf(stdout, "  Total Sectors: %" PRIu64 "\n", device->totalSectors);
+
+            fputs("  Total Size: ", stdout);
+            PHX_Size_Print(stdout, device->sectorSize * device->totalSectors);
+            fputc('\n', stdout);
+
+            fprintf(stdout, "  Sector Offset: %" PRIu64 "\n", device->sectorOffset);
+
+            fprintf(stdout, "  Total Cylinders: %" PRIu64 "\n", device->totalCylinders);
+            fprintf(stdout, "  Total Heads: %" PRIu8 "\n", device->totalHeads);
+            fprintf(stdout, "  Sectors Per Track: %" PRIu8 "\n", device->sectorsPerTrack);
+
+            break;
+
+        case PHX_COMMAND_DEVICE_READ: case PHX_COMMAND_DEVICE_WRITE:
         {
             const char* file = args[1];
-            const PHX_Native_File_Mode fileMode = (command == PHX_COMMAND_RAW_READ) ? PHX_NATIVE_FILE_MODE_CREATE : PHX_NATIVE_FILE_MODE_READ;
+            const PHX_Native_File_Mode fileMode = (command == PHX_COMMAND_DEVICE_READ) ? PHX_NATIVE_FILE_MODE_CREATE : PHX_NATIVE_FILE_MODE_READ;
             PHX_SectorSize fileSize = 0;
-            if (command == PHX_COMMAND_RAW_READ)
+            if (command == PHX_COMMAND_DEVICE_READ)
             {
                 // TODO: Overflow
                 fileSize = device->sectorSize * device->totalSectors;
@@ -2494,9 +2604,8 @@ static int raw(PHX_Context* context, const char* executable, const char* command
             {
                 fprintf(stderr, "Could not open file %s: %s\n", file, detailedResult.msg);
 
-                device->close(device);
-                if (device == &partitionDevice)
-                    diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -2507,9 +2616,8 @@ static int raw(PHX_Context* context, const char* executable, const char* command
                 fputs("Could not allocate buffer\n", stderr);
 
                 PHX_Native_File_Close(&fileDevice);
-                device->close(device);
-                if (device == &partitionDevice)
-                    diskDevice.close(&diskDevice);
+                for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                    diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                 return 1;
             }
 
@@ -2518,7 +2626,7 @@ static int raw(PHX_Context* context, const char* executable, const char* command
             {
                 const PHX_SectorSize chunk = ((currentBlock + blocksPerRead) > device->totalSectors) ? (device->totalSectors - currentBlock) : (blocksPerRead);
 
-                if (command == PHX_COMMAND_RAW_READ)
+                if (command == PHX_COMMAND_DEVICE_READ)
                 {
                     if (device->read(device, buffer, currentBlock, chunk) != chunk)
                     {
@@ -2526,9 +2634,8 @@ static int raw(PHX_Context* context, const char* executable, const char* command
 
                         context->allocator->free(context->allocator, buffer);
                         PHX_Native_File_Close(&fileDevice);
-                        device->close(device);
-                        if (device == &partitionDevice)
-                            diskDevice.close(&diskDevice);
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                         return 1;
                     }
                     if (PHX_Native_File_Write(&fileDevice, buffer, currentBlock * device->sectorSize, chunk * device->sectorSize) != chunk * device->sectorSize)
@@ -2537,9 +2644,8 @@ static int raw(PHX_Context* context, const char* executable, const char* command
 
                         context->allocator->free(context->allocator, buffer);
                         PHX_Native_File_Close(&fileDevice);
-                        device->close(device);
-                        if (device == &partitionDevice)
-                            diskDevice.close(&diskDevice);
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                         return 1;
                     }
                 }
@@ -2551,9 +2657,8 @@ static int raw(PHX_Context* context, const char* executable, const char* command
 
                         context->allocator->free(context->allocator, buffer);
                         PHX_Native_File_Close(&fileDevice);
-                        device->close(device);
-                        if (device == &partitionDevice)
-                            diskDevice.close(&diskDevice);
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                         return 1;
                     }
                     if (device->write(device, buffer, currentBlock, chunk) != chunk)
@@ -2562,9 +2667,8 @@ static int raw(PHX_Context* context, const char* executable, const char* command
 
                         context->allocator->free(context->allocator, buffer);
                         PHX_Native_File_Close(&fileDevice);
-                        device->close(device);
-                        if (device == &partitionDevice)
-                            diskDevice.close(&diskDevice);
+                        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+                            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
                         return 1;
                     }
                 }
@@ -2578,9 +2682,8 @@ static int raw(PHX_Context* context, const char* executable, const char* command
         }
     }
 
-    device->close(device);
-    if (device == &partitionDevice)
-        diskDevice.close(&diskDevice);
+    for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+        diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
 
     return 0;
 }
@@ -2595,19 +2698,20 @@ static void print_help(const char* name)
     fputs(
         "\n"
         "Meanings:\n"
-        "  Image                                  Path referencing a file with any disk image format\n"
-        "  Device                                 Path to a disk image, optionally with a partition number (':' + partition index)\n"
-        "  Format                                 Type specifier for the interface\n"
-        "  Index                                  Index specifier in decimal\n"
-        "  Start/Size                             Size specifier in bytes\n"
+        "  Image                                  Path referencing a file in any supported format\n"
+        "  Device                                 Image[@SEQUENCE]...  Sequences can be chained:\n"
+        "                                           @:N   select partition N\n"
+        "                                           Write '@@' for a literal '@'."
+        "  Format                                 Interface type\n"
+        "  Index                                  Decimal index\n"
+        "  Start/Size                             Number of bytes (see 'Size specifier')\n"
         "\n"
         "Size specifier:\n"
-        "  You can use the power-suffixes 'k' (p=1), 'm' (p=2), 'g' (p=3) and 't' (p=4).\n"
-        "  The default base is 1024, if you use 'd' after the power-suffix, the base\n"
-        "  will be 1000. Write any decimal number with '.' as decimal point (for example\n"
-        "  100, 0.5, 32, 83.29), then the power-suffix and then the base-suffix.\n"
-        "  The value will be calculated by 'n * b^p' (n = entered number, p = power,\n"
-        "  b = base) and will be rounded to the nearest integer.\n"
+        "  NUMBER[SUFFIX[d]]\n"
+        "  NUMBER is a decimal number such as 100, 0.5 or 83.29.\n"
+        "  SUFFIX is 'k', 'm', 'g' or 't', which multiplies NUMBER by 1024^1,\n"
+        "  1024^2, 1024^3 or 1024^4. Append 'd' to use 1000 instead of 1024.\n"
+        "  The result is rounded to the nearest integer.\n"
         "\n"
         "Direct commands:\n"
         "  > help/-h                            Print this message\n"
@@ -2624,35 +2728,36 @@ static void print_help(const char* name)
         "  > list                                 List supported interfaces\n"
         "  > types <format>                       List supported types for format\n"
         "  > bootloader-presets <format>          List supported bootloader presets of format\n"
-        "  > info <image>                         Print information about the partition table\n"
-        "  > create <image> <format> [--bootloader-preset <preset>]\n"
+        "  > info <device>                        Print information about the partition table\n"
+        "  > create <device> <format> [--bootloader-preset <preset>]\n"
         "  -> Create empty partition table\n"
-        "  > add <image> <index> <start> <size> [--bootable] [--type <type>]\n"
+        "  > add <device> <index> <start> <size> [--bootable] [--type <type>]\n"
         "  -> Add partition to partition table\n"
-        "  > remove <image> <index>               Remove partition from partition table\n"
-        "  > bootsector <image> <file>            Set bootsector of partition table\n"
-        // TODO: "  > signature <image> <signature>      Set signature of partition table\n"
+        "  > remove <device> <index>              Remove partition from partition table\n"
+        "  > bootsector <device> <file>           Set bootsector of partition table\n"
+        // TODO: "  > signature <device> <signature>     Set signature of partition table\n"
         "\n"
         "Area \"filesystem\":\n"
         "  Commands:\n"
         "  > list                                 List supported interfaces\n"
-        "  > info <image>                         Print information about the filesystem\n"
-        "  > format <image> <format>              Format a device with a filesystem\n"
-        "  > extract <image> <path> <host-path>   Extract entry to host entry\n"
-        "  > insert <image> <path> <host-path>    Insert entry from host entry\n"
-        "  > mkdir <image> <path>                 Create a new directory\n"
-        "  > touch <image> <path>                 Create a new empty file\n"
-        "  > list <image> <path>                  List entries of a directory\n"
-        "  > tree <image> <path>                  List entries of a directory recursively\n"
-        "  > cat <image> <path>                   Print content of a file\n"
-        "  > write <image> <path> <host-file>     Write content from a host file to a device file\n"
-        "  > read <image> <path> <host-file>      Read content from a device file to a host file\n"
-        "  > remove <image> <path>                Remove an entry\n"
-        "  > move <image> <src-path> <dst-path>   Move an entry\n"
-        "  > bootsector <image> <file>            Set bootsector of filesystem\n"
+        "  > info <device>                        Print information about the filesystem\n"
+        "  > format <device> <format>             Format a device with a filesystem\n"
+        "  > extract <device> <path> <host-path>  Extract entry to host entry\n"
+        "  > insert <device> <path> <host-path>   Insert entry from host entry\n"
+        "  > mkdir <device> <path>                Create a new directory\n"
+        "  > touch <device> <path>                Create a new empty file\n"
+        "  > list <device> <path>                 List entries of a directory\n"
+        "  > tree <device> <path>                 List entries of a directory recursively\n"
+        "  > cat <device> <path>                  Print content of a file\n"
+        "  > write <device> <path> <host-file>    Write content from a host file to a device file\n"
+        "  > read <device> <path> <host-file>     Read content from a device file to a host file\n"
+        "  > remove <device> <path>               Remove an entry\n"
+        "  > move <device> <src-path> <dst-path>  Move an entry\n"
+        "  > bootsector <device> <file>           Set bootsector of filesystem\n"
         "\n"
-        "Area \"raw\":\n"
+        "Area \"device\":\n"
         "  Commands:\n"
+        "  > info <device>                        Print information about the device\n"
         "  > read <device> <file>                 Read from device to file\n"
         "  > write <device> <file>                Read from file to device\n",
         stream
@@ -2725,8 +2830,8 @@ int main(int argc, const char* argv[])
         return partition(&context, executable, command, argc - 3, argv + 3);
     if (strcmp(area, "filesystem") == 0)
         return filesystem(&context, executable, command, argc - 3, argv + 3);
-    if (strcmp(area, "raw") == 0)
-        return raw(&context, executable, command, argc - 3, argv + 3);
+    if (strcmp(area, "device") == 0)
+        return device(&context, executable, command, argc - 3, argv + 3);
     
     print_help(executable);
     return 1;

@@ -19,12 +19,12 @@ PHX_Disk_Interface* PHX_Disk_FindInterfaceByType(const char* type)
     return PHX_NULL;
 }
 
-PHX_Result PHX_Disk_Open(PHX_Context* context, PHX_File_Device* fileDevice, PHX_Disk_Device* diskDeviceOut, PHX_Bool readonly)
+PHX_Result PHX_Disk_Open(PHX_Context* context, PHX_Disk_Device* parentDevice, PHX_Disk_Device* diskDeviceOut, PHX_Bool readonly)
 {
     for (PHX_Size i = 0; i < PHX_Disk_InterfaceCount; i++)
     {
         PHX_Disk_Interface* interface = PHX_Disk_Interfaces[i];
-        if (interface->getDevice(context, fileDevice, readonly, diskDeviceOut) == PHX_TRUE)
+        if (interface->getDevice(context, parentDevice, readonly, diskDeviceOut) == PHX_TRUE)
             return PHX_SUCCESS;
     }
 
@@ -55,7 +55,7 @@ PHX_Result PHX_Partition_Open(PHX_Context* context, PHX_Disk_Device* diskDevice,
         if (result == PHX_SUCCESS)
             return PHX_SUCCESS;
 
-        if (result == PHX_ERROR_FORMAT)
+        if (result == PHX_ERROR_FORMAT || result == PHX_ERROR_SIZE)
             continue;
 
         return result;
@@ -88,7 +88,7 @@ PHX_Result PHX_Filesystem_Open(PHX_Context* context, PHX_Disk_Device* device, PH
         if (result == PHX_SUCCESS)
             return PHX_SUCCESS;
 
-        if (result == PHX_ERROR_FORMAT)
+        if (result == PHX_ERROR_FORMAT || result == PHX_ERROR_SIZE)
             continue;
 
         return result;

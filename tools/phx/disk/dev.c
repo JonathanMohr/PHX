@@ -12,35 +12,35 @@
 typedef struct PHX_DEV_Data
 {
     PHX_Context* context;
-    PHX_Disk_Device fileDevice;
+    PHX_Disk_Device* fileDevice;
 } PHX_DEV_Data;
 
 
 static PHX_SectorSize PHX_DEV_Read(PHX_Disk_Device* device, void* buffer, PHX_SectorSize block, PHX_SectorSize count)
 {
     PHX_DEV_Data* data = device->data;
-    PHX_SectorSize c = data->fileDevice.read(&data->fileDevice, buffer, block, count);
+    PHX_SectorSize c = data->fileDevice->read(data->fileDevice, buffer, block, count);
     return c;
 }
 
 static PHX_SectorSize PHX_DEV_Write(PHX_Disk_Device* device, const void* buffer, PHX_SectorSize block, PHX_SectorSize count)
 {
     PHX_DEV_Data* data = device->data;
-    return data->fileDevice.write(&data->fileDevice, buffer, block, count);
+    return data->fileDevice->write(data->fileDevice, buffer, block, count);
 }
 
 static void PHX_DEV_Close(PHX_Disk_Device* device)
 {
     PHX_DEV_Data* data = device->data;
 
-    data->fileDevice.close(&data->fileDevice);
+    data->fileDevice->close(data->fileDevice);
 
     PHX_Context* context = data->context;
     context->allocator->free(context->allocator, data);
 }
 
 
-static PHX_Bool PHX_DEV_GetDevice(PHX_Context* context, PHX_File_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
+static PHX_Bool PHX_DEV_GetDevice(PHX_Context* context, PHX_Disk_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
 {
     if (!readonly && device->readonly)
         return PHX_FALSE;
@@ -51,18 +51,18 @@ static PHX_Bool PHX_DEV_GetDevice(PHX_Context* context, PHX_File_Device* device,
 
     data->context = context;
 
-    PHX_File_GetDiskDevice(device, &data->fileDevice);
+    data->fileDevice = device;
 
-    if (data->fileDevice.sectorSize == 1)
+    if (data->fileDevice->sectorSize == 1)
     {
         // TODO
         context->allocator->free(context->allocator, data);
         return PHX_FALSE;
     }
 
-    out->physicalSectorSize = data->fileDevice.physicalSectorSize;
-    out->sectorSize = data->fileDevice.sectorSize;
-    out->totalSectors = data->fileDevice.totalSectors;
+    out->physicalSectorSize = data->fileDevice->physicalSectorSize;
+    out->sectorSize = data->fileDevice->sectorSize;
+    out->totalSectors = data->fileDevice->totalSectors;
     out->data = data;
 
     out->sectorOffset = 0;
@@ -83,7 +83,7 @@ static PHX_Bool PHX_DEV_GetDevice(PHX_Context* context, PHX_File_Device* device,
     return PHX_TRUE;
 }
 
-static PHX_Bool PHX_DEV_FormatDevice(PHX_Context* context, PHX_File_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
+static PHX_Bool PHX_DEV_FormatDevice(PHX_Context* context, PHX_Disk_Device* device, PHX_Bool readonly, PHX_Disk_Device* out)
 {
     if (!readonly && device->readonly)
         return PHX_FALSE;
@@ -94,18 +94,18 @@ static PHX_Bool PHX_DEV_FormatDevice(PHX_Context* context, PHX_File_Device* devi
 
     data->context = context;
 
-    PHX_File_GetDiskDevice(device, &data->fileDevice);
+    data->fileDevice = device;
 
-    if (data->fileDevice.sectorSize == 1)
+    if (data->fileDevice->sectorSize == 1)
     {
         // TODO
         context->allocator->free(context->allocator, data);
         return PHX_FALSE;
     }
 
-    out->physicalSectorSize = data->fileDevice.physicalSectorSize;
-    out->sectorSize = data->fileDevice.sectorSize;
-    out->totalSectors = data->fileDevice.totalSectors;
+    out->physicalSectorSize = data->fileDevice->physicalSectorSize;
+    out->sectorSize = data->fileDevice->sectorSize;
+    out->totalSectors = data->fileDevice->totalSectors;
     out->data = data;
 
     out->sectorOffset = 0;

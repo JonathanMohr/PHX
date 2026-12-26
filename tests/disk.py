@@ -8,7 +8,6 @@ from pathlib import Path
 import logging
 import subprocess
 import json
-import re
 
 class Format(Enum):
     RAW = 1
@@ -22,13 +21,15 @@ format_ext_map = {
 }
 
 def create_image(logger: logging.Logger, phx: Path, image: Path, format: Format, size: int) -> bool:
+    image_str = str(image).replace("@", "@@")
+
     format_str = format_str_map.get(format)
     if not format_str:
         logger.error("Invalid disk format")
         return False
 
     try:
-        subprocess.run([str(phx), "disk", "create", str(image), format_str, str(size)], check=True)
+        subprocess.run([str(phx), "disk", "create", image_str, format_str, str(size)], check=True)
 
     except Exception as e:
         logger.error(f"Running PHX failed: {e}")
@@ -37,8 +38,10 @@ def create_image(logger: logging.Logger, phx: Path, image: Path, format: Format,
     return True
 
 def write_image(logger: logging.Logger, phx: Path, image: Path, file: Path) -> bool:
+    image_str = str(image).replace("@", "@@")
+
     try:
-        subprocess.run([str(phx), "raw", "write", str(image), str(file)], check=True)
+        subprocess.run([str(phx), "device", "write", image_str, str(file)], check=True)
 
     except Exception as e:
         logger.error(f"Running PHX failed: {e}")
@@ -47,8 +50,10 @@ def write_image(logger: logging.Logger, phx: Path, image: Path, file: Path) -> b
     return True
 
 def read_image(logger: logging.Logger, phx: Path, image: Path, file: Path) -> bool:
+    image_str = str(image).replace("@", "@@")
+
     try:
-        subprocess.run([str(phx), "raw", "read", str(image), str(file)], check=True)
+        subprocess.run([str(phx), "device", "read", image_str, str(file)], check=True)
 
     except Exception as e:
         logger.error(f"Running PHX failed: {e}")
