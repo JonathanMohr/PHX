@@ -565,17 +565,178 @@ def main() -> bool:
         native_lib = Build_Static_Library(logger, native_toolchain, native_build_mode, native_path, [], libs_build_dir / "native", "phx-native", True)
 
 
+        # Plugins
+        plugins_dir = project_dir / "plugins"
+        plugins_build_dir = build_dir / "plugins"
+
+        plugins_toolchain = copy.deepcopy(toolchain)
+        plugins_toolchain.context = toolchain.context
+        plugins_toolchain.Add_Include_Directory(include_dir)
+        plugins_toolchain.Add_Include_Directory(embed_include_dir)
+
+        ## Disk Plugins
+        disk_plugins: list[tuple[Path, str, str]] = []
+        disk_plugins_dir = plugins_dir / "disk"
+        disk_plugins_build_dir = plugins_build_dir / "disk"
+
+        disk_plugins_dirs = [p for p in disk_plugins_dir.iterdir() if p.is_dir()]
+        for disk_plugin_dir in disk_plugins_dirs:
+            plugin_txt = disk_plugin_dir / "plugin.txt"
+            plugin_name = disk_plugin_dir.name
+            plugin_build_dir = disk_plugins_build_dir / plugin_name
+
+            if not plugin_txt.exists():
+                logger.warning(f"Disk Plugin {plugin_name} does not have a plugin.txt. Skipping...")
+                continue
+
+            with plugin_txt.open("r") as f:
+                interface_symbol = f.read().strip()
+
+            plugin_lib = Build_Static_Library(logger, plugins_toolchain, buildMode, disk_plugin_dir, [], plugin_build_dir, plugin_name, True)
+            disk_plugins.append((plugin_lib, plugin_name, interface_symbol))
+
+        ## Partition Plugins
+        partition_plugins: list[tuple[Path, str, str]] = []
+        partition_plugins_dir = plugins_dir / "partition"
+        partition_plugins_build_dir = plugins_build_dir / "partition"
+
+        partition_plugins_dirs = [p for p in partition_plugins_dir.iterdir() if p.is_dir()]
+        for partition_plugin_dir in partition_plugins_dirs:
+            plugin_txt = partition_plugin_dir / "plugin.txt"
+            plugin_name = partition_plugin_dir.name
+            plugin_build_dir = partition_plugins_build_dir / plugin_name
+
+            if not plugin_txt.exists():
+                logger.warning(f"Partition Plugin {plugin_name} does not have a plugin.txt. Skipping...")
+                continue
+
+            with plugin_txt.open("r") as f:
+                interface_symbol = f.read().strip()
+
+            plugin_lib = Build_Static_Library(logger, plugins_toolchain, buildMode, partition_plugin_dir, [], plugin_build_dir, plugin_name, True)
+            partition_plugins.append((plugin_lib, plugin_name, interface_symbol))
+
+        ## Filesystem Plugins
+        filesystem_plugins: list[tuple[Path, str, str]] = []
+        filesystem_plugins_dir = plugins_dir / "filesystem"
+        filesystem_plugins_build_dir = plugins_build_dir / "filesystem"
+
+        filesystem_plugins_dirs = [p for p in filesystem_plugins_dir.iterdir() if p.is_dir()]
+        for filesystem_plugin_dir in filesystem_plugins_dirs:
+            plugin_txt = filesystem_plugin_dir / "plugin.txt"
+            plugin_name = filesystem_plugin_dir.name
+            plugin_build_dir = filesystem_plugins_build_dir / plugin_name
+
+            if not plugin_txt.exists():
+                logger.warning(f"Filesystem Plugin {plugin_name} does not have a plugin.txt. Skipping...")
+                continue
+
+            with plugin_txt.open("r") as f:
+                interface_symbol = f.read().strip()
+
+            plugin_lib = Build_Static_Library(logger, plugins_toolchain, buildMode, filesystem_plugin_dir, [], plugin_build_dir, plugin_name, True)
+            filesystem_plugins.append((plugin_lib, plugin_name, interface_symbol))
+
+
+        ## Plugin Header
+        plugin_header_include = plugins_build_dir / "include"
+        plugin_header_include.mkdir(parents=True, exist_ok=True)
+
+        plugin_header = plugin_header_include / "plugins.h"
+        with plugin_header.open("w") as f:
+            f.write(
+                "#ifndef PHX_PLUGINS_H\n"
+                "#define PHX_PLUGINS_H\n"
+                "\n"
+                "#ifdef __cplusplus\n"
+                "extern \"C\" {\n"
+                "#endif\n"
+                "\n\n"
+                "#include <phx/types.h>\n"
+                "#include <phx/interface/disk.h>\n"
+                "#include <phx/interface/partition.h>\n"
+                "#include <phx/interface/filesystem.h>\n"
+                "\n\n"
+            )
+
+
+            for _plugin_lib, _plugin_name, plugin_interface in disk_plugins:
+                f.write(f"extern PHX_Disk_Interface {plugin_interface};\n")
+            f.write(
+                "\n"
+                f"static PHX_Size PHX_Disk_InterfaceCount = {len(disk_plugins)};\n"
+                "static PHX_Disk_Interface* PHX_Disk_Interfaces[] = {\n"
+            )
+            for i, (_plugin_lib, _plugin_name, plugin_interface) in enumerate(disk_plugins):
+                comma = "," if i + 1 < len(disk_plugins) else ""
+                f.write(f"    &{plugin_interface}{comma}\n")
+            f.write(
+                "};\n"
+                "\n\n"
+            )
+
+
+            for _plugin_lib, _plugin_name, plugin_interface in partition_plugins:
+                f.write(f"extern PHX_Partition_Interface {plugin_interface};\n")
+            f.write(
+                "\n"
+                f"static PHX_Size PHX_Partition_InterfaceCount = {len(partition_plugins)};\n"
+                "static PHX_Partition_Interface* PHX_Partition_Interfaces[] = {\n"
+            )
+            for i, (_plugin_lib, _plugin_name, plugin_interface) in enumerate(partition_plugins):
+                comma = "," if i + 1 < len(partition_plugins) else ""
+                f.write(f"    &{plugin_interface}{comma}\n")
+            f.write(
+                "};\n"
+                "\n\n"
+            )
+
+
+            for _plugin_lib, _plugin_name, plugin_interface in filesystem_plugins:
+                f.write(f"extern PHX_Filesystem_Interface {plugin_interface};\n")
+            f.write(
+                "\n"
+                f"static PHX_Size PHX_Filesystem_InterfaceCount = {len(filesystem_plugins)};\n"
+                "static PHX_Filesystem_Interface* PHX_Filesystem_Interfaces[] = {\n"
+            )
+            for i, (_plugin_lib, _plugin_name, plugin_interface) in enumerate(filesystem_plugins):
+                comma = "," if i + 1 < len(filesystem_plugins) else ""
+                f.write(f"    &{plugin_interface}{comma}\n")
+            f.write(
+                "};\n"
+                "\n\n"
+            )
+
+
+            f.write(
+                "#ifdef __cplusplus\n"
+                "}\n"
+                "#endif\n"
+                "\n"
+                "#endif // PHX_PLUGINS_H\n"
+            )
+
+
         # PHX
         phxToolchain = copy.deepcopy(toolchain)
         phxToolchain.context = toolchain.context
         phxToolchain.Add_Include_Directory(include_dir)
         phxToolchain.Add_Include_Directory(tools_dir / "phx")
         phxToolchain.Add_Include_Directory(embed_include_dir)
+        phxToolchain.Add_Include_Directory(plugin_header_include)
 
         phxBuildMode = copy.deepcopy(buildMode)
         phxBuildMode.host = HOST.HOSTED
 
-        phx = Build_Executable(logger, phxToolchain, phxBuildMode, [native_lib, base_lib, charsets_lib, version_lib], [], tools_dir / "phx", build_dir / "tools" / "phx", "phx")
+        plugin_libs: list[Path] = []
+        for plugin_lib, _plugin_name, _plugin_interface in disk_plugins:
+            plugin_libs.append(plugin_lib)
+        for plugin_lib, _plugin_name, _plugin_interface in partition_plugins:
+            plugin_libs.append(plugin_lib)
+        for plugin_lib, _plugin_name, _plugin_interface in filesystem_plugins:
+            plugin_libs.append(plugin_lib)
+
+        phx = Build_Executable(logger, phxToolchain, phxBuildMode, [*plugin_libs, native_lib, base_lib, charsets_lib, version_lib], [], tools_dir / "phx", build_dir / "tools" / "phx", "phx")
 
 
         # dist

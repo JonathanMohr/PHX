@@ -5,7 +5,7 @@
 #include <phx/utility/file.h>
 #include <phx/utility/device.h>
 
-#include <zero.h>
+#include "zero.h"
 
 #define RAW_Type "RAW-DISK"
 

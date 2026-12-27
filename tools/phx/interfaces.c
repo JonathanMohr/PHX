@@ -1,8 +1,6 @@
 #include "interfaces.h"
 
-#include "disk/disk.h"
-#include "partition/partition.h"
-#include "filesystem/filesystem.h"
+#include <plugins.h>
 
 #include <string.h>
 

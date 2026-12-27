@@ -15,10 +15,8 @@
 #include <phx/utility/partition.h>
 #include <phx/utility/filesystem.h>
 
+#include <plugins.h>
 #include "interfaces.h"
-#include "disk/disk.h"
-#include "partition/partition.h"
-#include "filesystem/filesystem.h"
 #include "phx/device/disk.h"
 #include "phx/types.h"
 
