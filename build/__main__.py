@@ -234,6 +234,13 @@ def main() -> bool:
     )
 
     argparser.add_argument(
+        "--local",
+        dest="local_build",
+        action="store_true",
+        help="Build and optimize for the host machine"
+    )
+
+    argparser.add_argument(
         "--tests", "-t",
         dest="tests",
         type=str,
@@ -325,6 +332,8 @@ def main() -> bool:
             
             target_arch = host_arch
 
+    local_build: bool = args.local_build
+
     project_dir = Path(".")
     include_dir = project_dir / "include"
     libs_dir = project_dir / "libs"
@@ -348,6 +357,11 @@ def main() -> bool:
     if sysroot_path:
         sysroot_path = str(Path(sysroot_path).resolve())
 
+    if local_build:
+        portability = PORTABILITY.MACHINE
+    else:
+        portability = PORTABILITY.PORTABLE
+
     if args.debug:
         buildMode = BuildMode(
             target_os=target_os,
@@ -357,7 +371,7 @@ def main() -> bool:
             pic=False,
             hidden=False,
             optimization=OPTIMIZATION.NONE,
-            portability=PORTABILITY.PORTABLE,
+            portability=portability,
             linking=LINKING.STATIC,
             assertions=True,
             sanitizers=True,
@@ -375,7 +389,7 @@ def main() -> bool:
             pic=False,
             hidden=False,
             optimization=OPTIMIZATION.SPEED,
-            portability=PORTABILITY.PORTABLE,
+            portability=portability,
             linking=LINKING.STATIC,
             assertions=False,
             sanitizers=False,
@@ -399,15 +413,15 @@ def main() -> bool:
     #    case OPTIMIZATION.SPEED: optimization_str = "speed"
     #    case OPTIMIZATION.SIZE: optimization_str = "size"
 
-    #match buildMode.portability:
-    #    case PORTABILITY.PORTABLE: portability_str = "portable"
-    #    case PORTABILITY.MACHINE: portability_str = "machine"
+    match buildMode.portability:
+        case PORTABILITY.PORTABLE: portability_str = "portable"
+        case PORTABILITY.MACHINE: portability_str = "machine"
 
     #match buildMode.linking:
     #    case LINKING.STATIC: linking_str = "static"
     #    case LINKING.DYNAMIC: linking_str = "dynamic"
 
-    build_dir = specific_build_dir / ("debug" if args.debug else "release") / target_os_str / target_arch_str # / optimization_str / portability_str / linking_str
+    build_dir = specific_build_dir / ("debug" if args.debug else "release") / target_os_str / target_arch_str / portability_str # / optimization_str / linking_str
     # log_dir = specific_log_dir / ("debug" if args.debug else "release") / target_os_str / target_arch_str # / optimization_str / portability_str / linking_str
 
     buildCache = cacheModule.BuildCache(build_dir / "cache.json", logger)
