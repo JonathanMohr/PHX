@@ -1,6 +1,6 @@
 # PHX
 
-Create, partition, format, and manipulate disk images in userspace with root.
+Create, partition, format, and manipulate disk images in userspace without root.
 
 PHX (Phoenix) is a single CLI tool for Linux, macOS, and Windows.
 
