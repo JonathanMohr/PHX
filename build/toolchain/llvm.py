@@ -539,6 +539,9 @@ def Link_Executable(self: toolchain.Toolchain, mode: BuildMode, objects: list[Pa
     for library in self.libraries:
         args.append(f"-l{library}")
 
+    for framework in self.frameworks:
+        args.extend(["-framework", framework])
+
     flags: list[str] = Get_Link_Flags(mode)
     flags.append(f"--target={Get_Target(mode)}")
 
@@ -629,6 +632,9 @@ def Link_DynamicLibrary(self: toolchain.Toolchain, mode: BuildMode, objects: lis
 
     for library in self.libraries:
         args.append(f"-l{library}")
+
+    for framework in self.frameworks:
+        args.extend(["-framework", framework])
 
     flags: list[str] = Get_Link_Flags(mode)
     flags.append(f"--target={Get_Target(mode)}")

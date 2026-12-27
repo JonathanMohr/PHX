@@ -34,6 +34,7 @@ class Toolchain:
         self.includeDirs: list[Path] = []
         self.libraryDirs: list[Path] = []
         self.libraries: list[str] = []
+        self.frameworks: list[str] = []
 
         self.stdc: str = "c99"
         self.stdcpp: str = "c++98"
@@ -62,6 +63,9 @@ class Toolchain:
 
     def Add_Library(self, lib: str):
         self.libraries.append(lib)
+
+    def Add_Framework(self, framework: str):
+        self.frameworks.append(framework)
 
     
     def Compile_C_Source(self, mode: BuildMode, src: Path, src_rel: Path, out_dir: Path, doCompileCommands: bool) -> Path:

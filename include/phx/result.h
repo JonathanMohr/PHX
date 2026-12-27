@@ -24,6 +24,8 @@ typedef PHX_u8 PHX_Result;
 #define PHX_ERROR_DIRECTORY 13
 #define PHX_ERROR_INVALID_PATH 14
 #define PHX_ERROR_PRESET 15
+#define PHX_ERROR_BUSY 16
+#define PHX_ERROR_OTHER 17
 
 
 typedef struct PHX_DetailedResult
