@@ -26,9 +26,6 @@ jobs:
           - os: windows-11-arm
             arch: arm64
             os_name: windows
-          - os: macos-15-intel
-            arch: x86_64
-            os_name: macos
           - os: macos-15
             arch: arm64
             os_name: macos

@@ -69,7 +69,7 @@ scoop install phx
 
 ### Prebuilt Archives (Linux, macOS, Windows)
 
-Prebuilt release archives for Linux, macOS, and Windows are available on the [GitHub Releases](https://github.com/JonathanMohr/PHX/releases) page.
+Prebuilt release archives for Linux x86-64, Linux arm64, macOS arm64, Windows x86-64, and Windows arm64 are available on the [GitHub Releases](https://github.com/JonathanMohr/PHX/releases) page.
 
 Each archive contains a ready-to-use install prefix (`bin/`, `share/`, `docs/`, `LICENSES/`, etc.). Extract it to a directory of your choice (e.g. `~/.local/phx`) and add its `bin/` folder to your `PATH`.
 

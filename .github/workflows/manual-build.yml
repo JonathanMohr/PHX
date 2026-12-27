@@ -23,11 +23,6 @@ on:
         required: true
         default: false
         type: boolean
-      macos_x86_64:
-        description: "Build for macOS x86_64"
-        required: true
-        default: false
-        type: boolean
       macos_arm:
         description: "Build for macOS arm"
         required: true
