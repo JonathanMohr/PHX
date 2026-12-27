@@ -1,8 +1,5 @@
-#define _CRT_SECURE_NO_WARNINGS
-
-#include <phx/native/filesystem.h>
-
 #ifdef _WIN32
+#   define _CRT_SECURE_NO_WARNINGS
 #   define WIN32_LEAN_AND_MEAN
 #   include <windows.h>
 #   include <winioctl.h>
@@ -12,6 +9,9 @@
 #   ifndef _XOPEN_SOURCE
 #       define _XOPEN_SOURCE 700
 #   endif
+#   ifndef _DARWIN_C_SOURCE
+#       define _DARWIN_C_SOURCE
+#   endif
 #   ifndef _FILE_OFFSET_BITS
 #       define _FILE_OFFSET_BITS 64
 #   endif
@@ -20,9 +20,13 @@
 #   include <sys/stat.h>
 #   include <errno.h>
 #   include <string.h>
+#   include <unistd.h>
 
 #   ifdef __APPLE__
+#       include <IOKit/IOBSD.h>
+#       include <IOKit/IOKitLib.h>
 #       include <sys/disk.h>
+#       include <fcntl.h>
 #   endif
 
 #   ifdef __linux__
@@ -35,12 +39,15 @@
 
 #endif
 
+#include <phx/native/filesystem.h>
+
 #include <stdint.h>
 #include <stdio.h>
 
 static PHX_File_Operations PHX_Native_File_Operations = {
     PHX_Native_File_Read,
     PHX_Native_File_Write,
+    PHX_Native_File_Sync,
     PHX_Native_File_Close
 };
 
@@ -347,6 +354,7 @@ PHX_DetailedResult PHX_Native_File_Open(const char* path, PHX_Native_File_Mode m
 
         out->blockCount = fileSize;
         out->blockSize = 1;
+        out->isDevice = PHX_FALSE;
     }
     else
     {
@@ -381,6 +389,7 @@ PHX_DetailedResult PHX_Native_File_Open(const char* path, PHX_Native_File_Mode m
             out->physicalBlockSize = info.physicalBlockSize;
             out->blockSize = info.blockSize;
             out->blockCount = info.blockCount;
+            out->isDevice = PHX_TRUE;
         }
         else
         {
@@ -395,6 +404,7 @@ PHX_DetailedResult PHX_Native_File_Open(const char* path, PHX_Native_File_Mode m
             out->physicalBlockSize = 1;
             out->blockSize = 1;
             out->blockCount = fileSize;
+            out->isDevice = PHX_FALSE;
         }
     }
 
@@ -459,4 +469,70 @@ PHX_FileSize PHX_Native_File_Write(PHX_File_Device* device, const void* buffer, 
     }
 
     return count - remaining;
+}
+
+
+PHX_Result PHX_Native_File_Sync(PHX_File_Device* device, PHX_Bool partitioningChanged)
+{
+    if (device->readonly == PHX_TRUE)
+        return PHX_SUCCESS;
+
+    FILE* file = (FILE*)device->file;
+
+    if (fflush(file) != 0)
+        return PHX_ERROR_IO;
+
+#ifdef _WIN32
+    HANDLE handle = (HANDLE)_get_osfhandle(_fileno(file));
+    if (handle == INVALID_HANDLE_VALUE)
+        return PHX_ERROR_INTERNAL;
+
+    if (!FlushFileBuffers(handle))
+        return PHX_ERROR_IO;
+
+    DWORD bytesReturned = 0;
+    if (device->isDevice == PHX_TRUE && partitioningChanged == PHX_TRUE && !DeviceIoControl(handle, IOCTL_DISK_UPDATE_PROPERTIES, NULL, 0, NULL, 0, &bytesReturned, NULL))
+    {
+        DWORD err = GetLastError();
+        if (err == ERROR_BUSY || err == ERROR_SHARING_VIOLATION)
+            return PHX_ERROR_BUSY;
+        return PHX_ERROR_IO;
+    }
+#elif defined(__APPLE__)
+    const int fileFd = fileno(file);
+
+    if (device->isDevice == PHX_TRUE)
+    {
+        if (fsync(fileFd) != 0 || ioctl(fileFd, DKIOCSYNCHRONIZECACHE) != 0)
+            return PHX_ERROR_IO;
+    }
+    else if (fcntl(fileFd, F_FULLFSYNC) != 0)
+    {
+        if (errno != ENOTSUP && errno != ENOTTY && errno != EINVAL)
+            return PHX_ERROR_IO;
+        if (fsync(fileFd) != 0)
+            return PHX_ERROR_IO;
+    }
+
+    // TODO: Check
+    (void)partitioningChanged;
+#else // Linux
+    const int fileFd = fileno(file);
+
+    if (fsync(fileFd) != 0)
+    {
+        if (errno == EIO)
+            return PHX_ERROR_IO;
+        return PHX_ERROR_OTHER;
+    }
+
+    if (device->isDevice == PHX_TRUE && partitioningChanged == PHX_TRUE && ioctl(fileFd, BLKRRPART) < 0)
+    {
+        if (errno == EBUSY)
+            return PHX_ERROR_BUSY;
+        return PHX_ERROR_OTHER;
+    }
+#endif
+
+    return PHX_SUCCESS;
 }

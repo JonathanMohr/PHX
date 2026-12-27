@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 
+#include <phx/result.h>
 #include <phx/types.h>
 
 typedef struct PHX_File_Device PHX_File_Device;
@@ -13,6 +14,8 @@ typedef struct PHX_File_Operations
 {
     PHX_FileSize (*read)(PHX_File_Device* device, void* buffer, PHX_FileSize offset, PHX_FileSize count);
     PHX_FileSize (*write)(PHX_File_Device* device, const void* buffer, PHX_FileSize offset, PHX_FileSize count);
+
+    PHX_Result (*sync)(PHX_File_Device* device, PHX_Bool partitioningChanged);
 
     void (*close)(PHX_File_Device* device);
 } PHX_File_Operations;
@@ -27,6 +30,7 @@ struct PHX_File_Device
     void* file;
 
     PHX_Bool readonly;
+    PHX_Bool isDevice;
 };
 
 #ifdef __cplusplus

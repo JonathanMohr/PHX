@@ -419,6 +419,10 @@ def main() -> bool:
     toolchain.Set_STDCPP("c++98")
     toolchain.Add_Define("PHX_BUILD")
 
+    if target_os == OS.macOS:
+        toolchain.Add_Framework("CoreFoundation")
+        toolchain.Add_Framework("IOKit")
+
     try:
         # third_party
         third_party_libraries: list[ThirdPartyLibrary] = []

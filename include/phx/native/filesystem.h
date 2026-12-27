@@ -35,6 +35,8 @@ void PHX_Native_File_Close(PHX_File_Device* device);
 PHX_FileSize PHX_Native_File_Read(PHX_File_Device* device, void* buffer, PHX_FileSize offset, PHX_FileSize count);
 PHX_FileSize PHX_Native_File_Write(PHX_File_Device* device, const void* buffer, PHX_FileSize offset, PHX_FileSize count);
 
+PHX_Result PHX_Native_File_Sync(PHX_File_Device* device, PHX_Bool partitioningChanged);
+
 
 typedef void* PHX_Native_Directory;
 

@@ -515,6 +515,8 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
     PHX_Disk_Device fileDiskDevice;
     PHX_File_GetDiskDevice(&fileDevice, &fileDiskDevice);
 
+    PHX_Disk_Device diskDevice;
+
     switch (command)
     {
         case PHX_COMMAND_DISK_CREATE:
@@ -529,7 +531,6 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
                 return 1;
             }
 
-            PHX_Disk_Device diskDevice;
             if (interface->formatDevice(context, &fileDiskDevice, PHX_FALSE, &diskDevice) != PHX_TRUE)
             {
                 fputs("Formatting failed\n", stderr);
@@ -538,7 +539,6 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
                 return 1;
             }
 
-            diskDevice.close(&diskDevice);
             break;
         }
 
@@ -546,7 +546,6 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
         {
             PHX_Result result;
 
-            PHX_Disk_Device diskDevice;
             if ((result = PHX_Disk_Open(context, &fileDiskDevice, &diskDevice, readonly)) != PHX_SUCCESS)
             {
                 if (result == PHX_ERROR_FORMAT)
@@ -571,10 +570,19 @@ static int disk(PHX_Context* context, const char* executable, const char* comman
             fprintf(stdout, "  Total Heads: %" PRIu8 "\n", diskDevice.totalHeads);
             fprintf(stdout, "  Sectors Per Track: %" PRIu8 "\n", diskDevice.sectorsPerTrack);
 
-            diskDevice.close(&diskDevice);
             break;
         }
     }
+
+    PHX_Result result;
+    if (readonly == PHX_FALSE && (result = fileDevice.ops->sync(&fileDevice, PHX_FALSE)) != PHX_SUCCESS)
+    {
+        fputs("Could not synchronize handle\n", stderr);
+
+        return 1;
+    }
+
+    diskDevice.close(&diskDevice);
 
     return 0;
 }
@@ -1203,6 +1211,16 @@ static int partition(PHX_Context* context, const char* executable, const char* c
 
         default:
             break;
+    }
+
+    if (readonly == PHX_FALSE && (result = inFileDevice.ops->sync(&inFileDevice, PHX_FALSE)) != PHX_SUCCESS)
+    {
+        fputs("Could not synchronize handle\n", stderr);
+
+        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+
+        return 1;
     }
 
     for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
@@ -2509,6 +2527,12 @@ static int filesystem(PHX_Context* context, const char* executable, const char* 
         }
     }
 
+    if (readonly == PHX_FALSE && (result = inFileDevice.ops->sync(&inFileDevice, PHX_FALSE)) != PHX_SUCCESS)
+    {
+        fputs("Could not synchronize handle\n", stderr);
+        returnCode = 1;
+    }
+
 cleanup:
     filesystem.ops->destroy(&filesystem);
     for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
@@ -2682,6 +2706,17 @@ static int device(PHX_Context* context, const char* executable, const char* comm
             PHX_Native_File_Close(&fileDevice);
             break;
         }
+    }
+
+    PHX_Result result;
+    if (readonly == PHX_FALSE && (result = inFileDevice.ops->sync(&inFileDevice, PHX_FALSE)) != PHX_SUCCESS)
+    {
+        fputs("Could not synchronize handle\n", stderr);
+
+        for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
+            diskDevices[deviceIndex].close(&diskDevices[deviceIndex]);
+
+        return 1;
     }
 
     for (PHX_Size deviceIndex = 0; deviceIndex < deviceCount; deviceIndex++)
